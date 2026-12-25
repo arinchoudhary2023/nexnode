@@ -1,0 +1,2 @@
+{"name":"nexnode","version":"0.1.0","private":true,"scripts":{"start":"node server.js"},
+"dependencies":{"adm-zip":"^0.5.16","cloudflared":"^0.7.0","express":"^4.21.0","multer":"^2.0.0","@lydell/node-pty":"^1.1.0","ws":"^8.18.0","@xterm/xterm":"^5.5.0"}}

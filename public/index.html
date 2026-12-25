@@ -1,0 +1,112 @@
+<!doctype html><meta charset="utf-8"><title>nexnode v0.1</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/xterm/css/xterm.css">
+<style>
+:root{--ink:#14213d;--bg:#f3f6fb;--line:#d5deeb;--blue:#2456e6}
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+header{background:var(--ink);color:#fff;padding:14px 24px;font-size:20px;font-weight:700}
+.app{display:grid;grid-template-columns:240px 1fr;gap:24px;padding:24px;max-width:1200px;margin:auto}
+@media(max-width:720px){.app{grid-template-columns:1fr}}
+button,.btn{font:inherit;border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:8px;padding:8px 14px;cursor:pointer;margin:0 6px 6px 0;display:inline-block}
+.primary{background:var(--blue);border-color:var(--blue);color:#fff}button:disabled{opacity:.4;cursor:default}
+.item{display:block;width:100%;text-align:left}.item.on{border-color:var(--blue);box-shadow:inset 4px 0 var(--blue)}
+.card{background:#fff;border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+label{display:block;margin-bottom:10px;font-weight:600}input:not([type]),select{display:block;width:100%;font:inherit;padding:8px;border:1px solid var(--line);border-radius:6px;margin-top:4px}
+.term{background:#000;border-radius:8px;padding:8px;overflow:auto;margin:6px 0 18px}
+#msg{color:var(--ink);font-weight:600;min-height:20px}
+</style>
+<header>nexnode v0.1</header>
+<div class="app">
+<nav>
+<label class="btn primary">Upload zip<input type="file" id="zip" accept=".zip" hidden></label>
+<label class="btn">Upload folder<input type="file" id="dir" webkitdirectory hidden></label>
+<div id="msg" role="status"></div><div id="projects"></div>
+</nav>
+<main><div id="card">Upload a zip or folder to begin.</div><div id="live"></div><div id="terms"></div></main>
+</div>
+<script src="/xterm/lib/xterm.js"></script>
+<script>
+const $ = s => document.querySelector(s);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+let current = null, all = [], shown = {};
+const say = t => $('#msg').textContent = t;
+async function api(url, method = 'GET', body) {
+  const form = body instanceof FormData;
+  try {
+    const r = await fetch(url, { method, body: form ? body : body && JSON.stringify(body), headers: body && !form ? { 'content-type': 'application/json' } : {} });
+    const data = await r.json();
+    if (!r.ok) throw new Error(data.error);
+    return data;
+  } catch (e) { say(e.message === 'Failed to fetch' ? 'nexnode is not running. Start it with npm start' : e.message); throw e; }
+}
+async function send(input, folder) {
+  const data = new FormData();
+  for (const f of input.files) {
+    if (folder && /(^|\/)(node_modules|\.git)\//.test(f.webkitRelativePath)) continue;
+    if (folder) data.append('paths', f.webkitRelativePath);
+    data.append('files', f);
+  }
+  say('Uploading…');
+  try { const { id } = await api('/api/upload', 'POST', data); say(''); await refresh(); open(id); }
+  finally { input.value = ''; }
+}
+$('#zip').onchange = e => send(e.target, false);
+$('#dir').onchange = e => send(e.target, true);
+async function refresh() {
+  all = await api('/api/projects');
+  $('#projects').replaceChildren(...all.map(p => el('button', { className: 'item' + (p.id === current ? ' on' : ''), textContent: (p.live.length ? '🟢 ' : '⚪ ') + p.id, onclick: () => open(p.id) })));
+  const p = all.find(x => x.id === current);
+  if (!p) return;
+  if ($('#stop')) $('#stop').disabled = !p.live.length;
+  $('#live').replaceChildren(...p.live.filter(l => l.url || l.note).map(l => el('div', { className: 'card' }, l.name + ': ',
+    ...(l.url ? [el('a', { href: l.url, target: '_blank', textContent: l.url }), ' ',
+      el('button', { textContent: 'Copy link', onclick: async e => { await navigator.clipboard.writeText(l.url); say('Link copied'); } })] : [l.note]))));
+  for (const l of p.live) if (!shown[l.key]) terminal(l.key, l.name);
+}
+function clearTerms() { Object.values(shown).forEach(s => { s.ws.close(); s.box.remove(); }); shown = {}; }
+function terminal(key, name) {
+  const screen = el('div', { className: 'term' });
+  const box = el('div', {}, el('b', {}, name + ' '),
+    el('button', { textContent: 'Close terminal', onclick: async () => { await api('/api/close', 'POST', { key }); box.remove(); delete shown[key]; refresh(); } }), screen);
+  $('#terms').append(box);
+  const t = new Terminal({ cols: 90, rows: 18 }); t.open(screen);
+  const ws = new WebSocket(`ws://${location.host}/?key=${encodeURIComponent(key)}`);
+  ws.onmessage = e => t.write(e.data);
+  t.onData(d => ws.readyState === 1 && ws.send(d));
+  shown[key] = { ws, box };
+}
+function open(id) {
+  current = id; say(''); clearTerms();
+  const p = all.find(x => x.id === id), rows = el('div');
+  const add = s => {
+    const select = el('select', { name: 'folder' }, ...p.folders.map(f => el('option', { textContent: f.path })));
+    select.value = s.folder;
+    const field = (name, text, value) => el('label', {}, text, el('input', { name, value }));
+    const row = el('div', { className: 'card' }, el('label', {}, 'Folder', select),
+      field('install', 'Install command', s.install), field('start', 'Start commands (separate with commas)', s.start), field('port', 'Port', s.port),
+      el('label', {}, el('input', { type: 'checkbox', name: 'public', checked: s.public }), ' Public link'),
+      el('button', { textContent: 'Remove service', className: 'remove', onclick: () => { row.remove(); sync(); } }));
+    select.onchange = () => { const f = p.folders.find(f => f.path === select.value); row.querySelector('[name=start]').value = f.start; row.querySelector('[name=port]').value = f.port; };
+    rows.append(row); sync();
+  };
+  const sync = () => [...rows.children].forEach(r => r.querySelector('.remove').hidden = rows.children.length < 2);
+  (p.services || p.suggested).forEach(add);
+  const run = el('button', { id: 'run', className: 'primary', textContent: 'Run', onclick: async () => {
+    const services = [...rows.children].map(r => Object.fromEntries([...r.querySelectorAll('[name]')].map(i => [i.name, i.type === 'checkbox' ? i.checked : i.value])));
+    say(''); run.disabled = true;
+    try { await api(`/api/projects/${id}/run`, 'POST', { services }); clearTerms(); await refresh(); } finally { run.disabled = false; }
+  } });
+  const del = el('button', { textContent: 'Delete project', onclick: async () => {
+    if (del.textContent === 'Delete project') return del.textContent = 'Click again to delete';
+    await api('/api/projects/' + id, 'DELETE'); current = null; clearTerms(); $('#live').replaceChildren();
+    $('#card').replaceChildren('Upload a zip or folder to begin.'); refresh();
+  } });
+  $('#card').replaceChildren(el('h2', { textContent: id }), rows,
+    el('button', { textContent: 'Add service', onclick: () => add({ ...p.suggested[0], port: '', public: false }) }), run,
+    el('button', { id: 'stop', textContent: 'Stop', disabled: true, onclick: async () => { await api(`/api/projects/${id}/stop`, 'POST'); clearTerms(); refresh(); } }),
+    el('button', { textContent: 'New terminal', onclick: async () => { const { key } = await api(`/api/projects/${id}/term`, 'POST', {}); terminal(key, 'shell'); refresh(); } }),
+    del);
+  refresh();
+}
+refresh(); setInterval(refresh, 2000);
+</script>
